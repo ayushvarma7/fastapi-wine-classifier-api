@@ -1,0 +1,13 @@
+# Environment
+.venv/
+
+# Training outputs (created by src/train.py)
+model/*.pkl
+model/model_metadata.json
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+.DS_Store
