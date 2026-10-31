@@ -226,7 +226,15 @@ async def model_info(request: Request):
     return {key: value for key, value in metadata.items() if key != "feature_ranges"}
 
 
-@app.post("/model/reload", tags=["model"])
+@app.post(
+    "/model/reload",
+    tags=["model"],
+    responses={
+        401: {"description": "Invalid or missing X-API-Key"},
+        403: {"description": "Reload disabled because API_KEY is not set"},
+        503: {"description": "No model files found"},
+    },
+)
 async def reload_model(request: Request, x_api_key: Optional[str] = Header(None)):
     """
     Reload the model files from disk without restarting the server, e.g. after
@@ -259,7 +267,12 @@ async def prediction_stats(request: Request):
     return request.app.state.stats.summary()
 
 
-@app.get("/example/{class_id}", response_model=WineData, tags=["prediction"])
+@app.get(
+    "/example/{class_id}",
+    response_model=WineData,
+    tags=["prediction"],
+    responses={404: {"description": "Class id does not exist"}},
+)
 async def example_sample(class_id: int):
     """
     Return a real sample of the given class from the dataset, ready to paste into /predict.
