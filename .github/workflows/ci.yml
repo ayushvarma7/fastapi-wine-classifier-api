@@ -1,0 +1,38 @@
+name: Train and Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Dependencies
+        run: pip install -r requirements.txt
+
+      # Fails the build if the model does not pass the quality gate
+      - name: Train Model (quality gate)
+        working-directory: src
+        run: python train.py --threshold 0.9
+
+      - name: Run Tests and Generate XML Report
+        run: pytest -v --junitxml=pytest-report.xml
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report
+          path: pytest-report.xml

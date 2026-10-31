@@ -21,7 +21,10 @@ def client():
 def test_health(client):
     response = client.get("/")
     assert response.status_code == 200
-    assert response.json() == {"status": "healthy", "model_loaded": True}
+    body = response.json()
+    assert body["status"] == "healthy"
+    assert body["model_loaded"] is True
+    assert body["model_version"] >= 1
     assert "x-process-time-ms" in response.headers
 
 
@@ -34,6 +37,7 @@ def test_predict_single(client):
     assert 0 <= body["confidence"] <= 1
     assert sum(body["probabilities"].values()) == pytest.approx(1, abs=1e-3)
     assert body["warnings"] == []
+    assert body["model_version"] >= 1
 
 
 @pytest.mark.parametrize("class_id", [0, 1, 2])
@@ -73,7 +77,8 @@ def test_out_of_range_warning(client):
 def test_model_info(client):
     body = client.get("/model/info").json()
     assert body["model_type"] == "RandomForestClassifier"
-    assert body["metrics"]["accuracy"] > 0.9
+    assert body["metrics"]["cv_accuracy"] >= 0.9
+    assert body["quality_gate"]["passed"] is True
     assert "feature_ranges" not in body
 
 
@@ -81,3 +86,34 @@ def test_example_unknown_class_returns_404(client):
     response = client.get("/example/7")
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
+
+
+def test_stats_count_predictions(client):
+    before = client.get("/stats").json()
+    client.post("/predict", json=CLASS_0_SAMPLE)
+    client.post("/predict", json={**CLASS_0_SAMPLE, "proline": 5000})
+    after = client.get("/stats").json()
+    assert after["total_predictions"] == before["total_predictions"] + 2
+    assert after["predictions_per_class"]["cultivar_0"] == before["predictions_per_class"]["cultivar_0"] + 2
+    assert after["predictions_with_range_warnings"] == before["predictions_with_range_warnings"] + 1
+    assert 0 < after["average_confidence"] <= 1
+
+
+def test_reload_disabled_without_api_key(client, monkeypatch):
+    monkeypatch.delenv("API_KEY", raising=False)
+    assert client.post("/model/reload").status_code == 403
+
+
+def test_reload_rejects_wrong_key(client, monkeypatch):
+    monkeypatch.setenv("API_KEY", "secret")
+    assert client.post("/model/reload").status_code == 401
+    assert client.post("/model/reload", headers={"X-API-Key": "wrong"}).status_code == 401
+
+
+def test_reload_with_valid_key(client, monkeypatch):
+    monkeypatch.setenv("API_KEY", "secret")
+    response = client.post("/model/reload", headers={"X-API-Key": "secret"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reloaded"] is True
+    assert body["current_version"] == body["previous_version"]

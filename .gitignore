@@ -11,3 +11,10 @@ __pycache__/
 .pytest_cache/
 
 .DS_Store
+model/last_rejected.json
+
+# Local settings (copy from .env.example)
+.env
+
+# CI test report
+pytest-report.xml

@@ -1,28 +1,30 @@
 import json
-from pathlib import Path
 
 import joblib
 import numpy as np
 
-MODEL_DIR = Path(__file__).resolve().parent.parent / "model"
-MODEL_PATH = MODEL_DIR / "wine_model.pkl"
-METADATA_PATH = MODEL_DIR / "model_metadata.json"
+from config import MODEL_DIR
+
+MODEL_FILENAME = "wine_model.pkl"
+METADATA_FILENAME = "model_metadata.json"
 
 
-def load_artifacts():
+def load_artifacts(model_dir=MODEL_DIR):
     """
-    Load the trained model and its metadata from the model/ folder.
+    Load the trained model and its metadata from the model folder.
     Returns:
         (model, metadata) tuple.
     Raises:
-        FileNotFoundError: If train.py has not been run yet.
+        FileNotFoundError: If train.py has not accepted a model yet.
     """
-    if not MODEL_PATH.exists() or not METADATA_PATH.exists():
+    model_path = model_dir / MODEL_FILENAME
+    metadata_path = model_dir / METADATA_FILENAME
+    if not model_path.exists() or not metadata_path.exists():
         raise FileNotFoundError(
-            f"Model files not found in {MODEL_DIR}. Run `python train.py` from src/ first."
+            f"Model files not found in {model_dir}. Run `python train.py` from src/ first."
         )
-    model = joblib.load(MODEL_PATH)
-    metadata = json.loads(METADATA_PATH.read_text())
+    model = joblib.load(model_path)
+    metadata = json.loads(metadata_path.read_text())
     return model, metadata
 
 

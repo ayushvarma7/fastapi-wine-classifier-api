@@ -1,14 +1,51 @@
+import secrets
 import time
 from contextlib import asynccontextmanager
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, Header, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from config import LOW_CONFIDENCE_THRESHOLD, get_api_key
 from data import CLASS_NAMES, FEATURE_NAMES, load_data
 from predict import load_artifacts, predict_data
 
 MAX_BATCH_SIZE = 100
+
+
+class PredictionStats:
+    """
+    In-memory counters for the predictions served since startup (exposed at GET /stats).
+    A sudden change in the class mix, more low-confidence answers, or more
+    out-of-range warnings are early signs that incoming data has drifted.
+    """
+
+    def __init__(self):
+        self.started_at = time.time()
+        self.total = 0
+        self.per_class = {name: 0 for name in CLASS_NAMES}
+        self.confidence_sum = 0.0
+        self.low_confidence = 0
+        self.with_warnings = 0
+
+    def record(self, responses):
+        for r in responses:
+            self.total += 1
+            self.per_class[r.cultivar] += 1
+            self.confidence_sum += r.confidence
+            self.low_confidence += r.confidence < LOW_CONFIDENCE_THRESHOLD
+            self.with_warnings += bool(r.warnings)
+
+    def summary(self):
+        return {
+            "uptime_seconds": round(time.time() - self.started_at, 1),
+            "total_predictions": self.total,
+            "predictions_per_class": self.per_class,
+            "average_confidence": round(self.confidence_sum / self.total, 4) if self.total else None,
+            "low_confidence_threshold": LOW_CONFIDENCE_THRESHOLD,
+            "low_confidence_predictions": self.low_confidence,
+            "predictions_with_range_warnings": self.with_warnings,
+        }
 
 
 @asynccontextmanager
@@ -16,20 +53,30 @@ async def lifespan(app: FastAPI):
     """
     Load the model once when the server starts, instead of on every request.
     If the model files are missing the server still starts, and the prediction
-    endpoints return 503 until train.py is run and the server is restarted.
+    endpoints return 503 until train.py is run and the model is reloaded.
     """
     try:
         app.state.model, app.state.metadata = load_artifacts()
     except FileNotFoundError as e:
         print(f"WARNING: {e}")
         app.state.model, app.state.metadata = None, None
+    app.state.stats = PredictionStats()
     yield
 
+
+tags_metadata = [
+    {"name": "health", "description": "Service status"},
+    {"name": "prediction", "description": "Predict the cultivar of wine samples"},
+    {"name": "model", "description": "Inspect and reload the served model"},
+    {"name": "monitoring", "description": "Statistics about served predictions"},
+]
 
 app = FastAPI(
     title="Wine Cultivar Classifier API",
     description="Serves a Random Forest model trained on the sklearn Wine dataset.",
-    version="1.0.0",
+    version="1.1.0",
+    contact={"name": "Ayush Varma", "url": "https://github.com/ayushvarma7"},
+    openapi_tags=tags_metadata,
     lifespan=lifespan,
 )
 
@@ -83,6 +130,7 @@ class WineResponse(BaseModel):
     confidence: float = Field(..., description="Probability of the predicted class")
     probabilities: Dict[str, float] = Field(..., description="Probability of every class")
     warnings: List[str] = Field(default_factory=list, description="Features outside the training range")
+    model_version: int = Field(..., description="Version of the model that made the prediction")
 
 
 class WineBatchRequest(BaseModel):
@@ -100,7 +148,7 @@ def get_model(request: Request):
     if model is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Model not loaded. Run `python train.py` in src/ and restart the server.",
+            detail="Model not loaded. Run `python train.py` in src/, then reload or restart the server.",
         )
     return model
 
@@ -117,31 +165,39 @@ def range_warnings(row: List[float], feature_ranges: Dict[str, List[float]]) -> 
 
 def build_responses(request: Request, rows: List[List[float]]) -> List[WineResponse]:
     model = get_model(request)
-    feature_ranges = request.app.state.metadata["feature_ranges"]
+    metadata = request.app.state.metadata
     try:
         y_pred, y_proba = predict_data(model, rows)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-    return [
+    responses = [
         WineResponse(
             response=int(label),
             cultivar=CLASS_NAMES[label],
             confidence=round(float(proba[label]), 4),
             probabilities={name: round(float(p), 4) for name, p in zip(CLASS_NAMES, proba)},
-            warnings=range_warnings(row, feature_ranges),
+            warnings=range_warnings(row, metadata["feature_ranges"]),
+            model_version=metadata.get("version", 1),
         )
         for row, label, proba in zip(rows, y_pred, y_proba)
     ]
+    request.app.state.stats.record(responses)
+    return responses
 
 
-@app.get("/", status_code=status.HTTP_200_OK)
+@app.get("/", status_code=status.HTTP_200_OK, tags=["health"])
 async def health_ping(request: Request):
-    """Health check. Also reports whether the model is loaded."""
-    return {"status": "healthy", "model_loaded": request.app.state.model is not None}
+    """Health check. Also reports whether the model is loaded and its version."""
+    metadata = request.app.state.metadata
+    return {
+        "status": "healthy",
+        "model_loaded": request.app.state.model is not None,
+        "model_version": metadata.get("version") if metadata else None,
+    }
 
 
-@app.post("/predict", response_model=WineResponse)
+@app.post("/predict", response_model=WineResponse, tags=["prediction"])
 async def predict_wine(request: Request, wine_features: WineData):
     """
     Predict the cultivar of one wine sample.
@@ -152,7 +208,7 @@ async def predict_wine(request: Request, wine_features: WineData):
     return build_responses(request, [wine_features.to_row()])[0]
 
 
-@app.post("/predict/batch", response_model=WineBatchResponse)
+@app.post("/predict/batch", response_model=WineBatchResponse, tags=["prediction"])
 async def predict_wine_batch(request: Request, batch: WineBatchRequest):
     """
     Predict the cultivar of up to 100 wine samples in one request.
@@ -162,15 +218,48 @@ async def predict_wine_batch(request: Request, batch: WineBatchRequest):
     return WineBatchResponse(count=len(predictions), predictions=predictions)
 
 
-@app.get("/model/info")
+@app.get("/model/info", tags=["model"])
 async def model_info(request: Request):
-    """Return the model type, hyperparameters, test metrics and feature importances."""
+    """Return the model version, type, hyperparameters, metrics, quality gate result and feature importances."""
     get_model(request)
     metadata = request.app.state.metadata
     return {key: value for key, value in metadata.items() if key != "feature_ranges"}
 
 
-@app.get("/example/{class_id}", response_model=WineData)
+@app.post("/model/reload", tags=["model"])
+async def reload_model(request: Request, x_api_key: Optional[str] = Header(None)):
+    """
+    Reload the model files from disk without restarting the server, e.g. after
+    train.py accepted a new version. Requires the X-API-Key header to match the
+    API_KEY environment variable. Returns 403 if API_KEY is not configured,
+    401 if the key is wrong, and 503 if no model files exist.
+    """
+    api_key = get_api_key()
+    if not api_key:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Reload is disabled. Set API_KEY to enable it.")
+    if not x_api_key or not secrets.compare_digest(x_api_key, api_key):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing X-API-Key")
+
+    old_metadata = request.app.state.metadata
+    try:
+        request.app.state.model, request.app.state.metadata = load_artifacts()
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
+    return {
+        "reloaded": True,
+        "previous_version": old_metadata.get("version") if old_metadata else None,
+        "current_version": request.app.state.metadata.get("version"),
+    }
+
+
+@app.get("/stats", tags=["monitoring"])
+async def prediction_stats(request: Request):
+    """Counts of predictions served since startup, per class, with confidence and warning counts."""
+    return request.app.state.stats.summary()
+
+
+@app.get("/example/{class_id}", response_model=WineData, tags=["prediction"])
 async def example_sample(class_id: int):
     """
     Return a real sample of the given class from the dataset, ready to paste into /predict.
