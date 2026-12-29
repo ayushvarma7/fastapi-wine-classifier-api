@@ -3,7 +3,7 @@
 This lab serves a machine learning model as a REST API with **FastAPI** and **uvicorn**. It trains a **Random Forest** on the sklearn **Wine** dataset. A new model is saved as the next **version** only if it passes a **quality gate**. The API returns predictions with class probabilities and can **hot-reload** a newly accepted model without restarting; reloading is protected by an **API key**. It also counts served predictions for **monitoring**. Settings come from environment variables, and a **GitHub Actions** workflow trains the model and runs 18 `pytest` tests on every push.
 
 **Author:** Ayush Varma ([@ayushvarma7](https://github.com/ayushvarma7))
-**Repository:** [github.com/ayushvarma7/lab_03](https://github.com/ayushvarma7/lab_03)
+**Repository:** [github.com/ayushvarma7/fastapi-wine-classifier-api](https://github.com/ayushvarma7/fastapi-wine-classifier-api)
 
 Based on [FastAPI Lab](https://github.com/raminmohammadi/MLOps/tree/main/Labs/API_Labs/FastAPI_Labs) from Prof. Ramin Mohammadi's MLOps course.
 
@@ -224,8 +224,8 @@ On Linux, install Python 3.12 with your package manager. On Windows, use the ins
 ### 5.2 Clone the repo and create a virtual environment
 
 ```bash
-git clone https://github.com/ayushvarma7/lab_03.git
-cd lab_03
+git clone https://github.com/ayushvarma7/fastapi-wine-classifier-api.git
+cd fastapi-wine-classifier-api
 /opt/homebrew/bin/python3.12 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install --upgrade pip
@@ -245,7 +245,7 @@ Open `.env` and set `API_KEY` to a value of your choice. The other values can st
 ### 5.4 Project structure
 
 ```
-lab_03
+fastapi-wine-classifier-api
 ├── .github/workflows/ci.yml   # train + test on every push
 ├── assets/                    # screenshots used in this README
 ├── model/                     # created by train.py (ignored by git)
